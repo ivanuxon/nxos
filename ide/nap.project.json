@@ -1,0 +1,12 @@
+{
+  "name": "hello_nap",
+  "version": "1.0.0",
+  "source": "utils/hello_nap.c",
+  "output_nap": "build/hello_nap.nap",
+  "flags": ["NET_ACCESS"],
+  "github": {
+    "remote": "origin",
+    "branch": "main",
+    "packages_dir": "packages"
+  }
+}
