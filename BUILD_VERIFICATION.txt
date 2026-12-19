@@ -1,0 +1,44 @@
+Build verification (2026-12-18)
+================================
+PASS: make all-arch
+PASS: x86_64 kernel linked as ELF64 x86-64
+PASS: legacy i386 kernel linked as ELF32 Intel 80386
+PASS: make test-users
+PASS: make test-compat32 (synthetic ELF32 validation + real i386 probe ELF)
+PASS: CPU CPUID long-mode/compatibility feature check on the build host
+PASS: test ELF32 module has ET_EXEC / EM_386 and valid PT_LOAD segments
+PASS: make build/limine-uefi-cd.bin
+PASS: make uefi-tree
+PASS: make test-efi-image (FAT16 ESP contains Limine config, EFI loader, x86_64 kernel and ELF32 module)
+PASS: no unresolved symbols in either kernel ELF
+PASS: Multiboot v1 header found in the legacy i386 kernel
+
+Not verified:
+- Full ISO generation (xorriso is not installed in the build environment)
+- BIOS/UEFI boot in QEMU or on physical hardware
+- Limine runtime module handoff on a booted system
+- Actual execution of 32-bit user applications (ring 3, TSS/GDT, IDT, address spaces,
+  context switching and syscall ABI are not implemented yet)
+- Persistence of accounts/passwords (current VFS/account database is RAM-only)
+
+\nUser Manager fix verification (2026-12-19)
+==========================================
+PASS: make test-users (including invalid/overlong usernames, reserved UID,
+      password length bounds, authentication, sudo, capabilities and logout)
+PASS: make test-compat32
+PASS: make all-arch (x86_64 ELF64 and i386 ELF32 kernels)
+PASS: rebuilt prebuilt/nextos-x86_64.elf and prebuilt/nextos-i386.elf
+
+Not verified in this pass:
+- Full ISO generation or BIOS/UEFI boot.
+- Password-salt strength on hardware without RDRAND (fallback is explicitly weak).
+- Persistent account storage or lockout policy.
+
+Project identity rename (2026-12-19)
+===================================
+PASS: project root directory is NextOS/ (legacy root name removed)
+PASS: boot menu, login banners and shell branding use NextOS
+PASS: i386 ISO payload filename changed to nextos-i386.bin
+PASS: rebuilt prebuilt x86_64 and i386 ELF binaries with NextOS branding
+PASS: no remaining legacy product-name references in text sources or rebuilt kernels
+NOTE: GarmonyKernel remains the kernel codename; historical Garmony ancestry is mentioned only as provenance.
