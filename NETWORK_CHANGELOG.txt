@@ -1,0 +1,64 @@
+NextOS Horizon - network detection safety update
+
+Changes:
+- PCI network controller count is printed separately at boot.
+- RTL8168 detection now checks PCI vendor/device and Ethernet class/subclass.
+- RTL8168 probe is passive: no BAR MMIO access, no reset, no bus mastering.
+- Driver manager distinguishes detected/inactive from bound and failed.
+- Added docs/network-detection-safety.md.
+
+Verification:
+- make x86_64: PASS
+- make test-users: PASS
+- make test-compat32: PASS
+- ISO build: NOT RUN (xorriso unavailable in this environment).
+- Real hardware retest: REQUIRED.
+
+Important:
+This update fixes the known unsafe detection-time MMIO access path. It does
+not implement RTL8168 initialization, DMA, Ethernet TX/RX, TCP/IP, DNS, HTTP,
+or internet access. RTL8168 is intentionally detected but inactive.
+
+Network stack groundwork:
+- Added src/net/net_stack.c and net_stack.h.
+- Added bounded ARP cache, ARP request/reply, IPv4 validation,
+  ICMP echo replies, UDP bind/receive/send callbacks.
+- Added host-side ARP/checksum test target: make test-net-stack.
+- RTL8168 remains safely detected/inactive: no MMIO/DMA hardware path yet.
+- DHCP, DNS, TCP, TLS, HTTP and Wi-Fi are not implemented.
+- Static IPv4 config must be supplied by a future network configuration layer.
+- Verification: make x86_64 PASS; make test-net-stack PASS;
+  make test-users PASS; make test-compat32 PASS.
+- ISO build and real-hardware networking test NOT RUN.
+
+Network development v2:
+- Added conservative contiguous DMA-region allocator over Limine USABLE map entries.
+- DMA allocations are page-rounded, aligned, bounded by max physical address,
+  and checked against active HHDM page-table translations before returning.
+- Allocator initialized during kernel startup; no NIC is activated.
+- Explicitly deferred RTL8168 BAR access until cache-attribute-aware MMIO mapping exists.
+
+v3 development increment:
+- Added DHCP client DISCOVER/OFFER/REQUEST/ACK handling.
+- Added UDP broadcast bootstrap transmit for DHCP before IPv4 configuration.
+- DHCP remains dormant until a real NIC driver is connected; no Internet claim.
+
+
+RTL8168 polling bring-up (2026-12-26):
+- RTL8168 probe now checks BAR0 and BAR2 for a valid I/O-port register window;
+  common RTL8168 adapters expose MMIO at BAR0 and legacy I/O at BAR2.
+- MMIO is still not accessed or force-mapped; if no usable I/O BAR exists,
+  the device remains safely detected/inactive.
+- DHCP DISCOVER is deferred until the PHY reports link-up, avoiding the
+  previous one-shot request being sent before the cable/link is ready.
+- DHCP retransmission, lease renewal and recovery remain unimplemented.
+- Clean x86_64 kernel build and host tests: PASS.
+- ISO build and real-hardware retest: NOT RUN in this environment.
+
+2026-12-26 — Read-only ext4 groundwork
+- Added a generic 512-byte-sector read-only block-device contract.
+- Added ext4 superblock validation, inode reads, extent-based file reads,
+  directory lookup and absolute-path resolution (extent tree depth up to 2).
+- No write API is exposed. Unsupported ext4 incompat feature flags are rejected.
+- Physical mounting remains pending a SATA/AHCI, NVMe, USB mass-storage or
+  virtio-blk driver; this change does not claim that disks are auto-mounted.

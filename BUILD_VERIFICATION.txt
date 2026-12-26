@@ -42,3 +42,42 @@ PASS: i386 ISO payload filename changed to nextos-i386.bin
 PASS: rebuilt prebuilt x86_64 and i386 ELF binaries with NextOS branding
 PASS: no remaining legacy product-name references in text sources or rebuilt kernels
 NOTE: GarmonyKernel remains the kernel codename; historical Garmony ancestry is mentioned only as provenance.
+
+RTL8168 polling bring-up verification (2026-12-26)
+==================================================
+PASS: clean rebuild from an empty build/ directory (make clean && make x86_64)
+PASS: make test-net-stack
+PASS: make test-users
+PASS: make test-compat32 (synthetic ELF32 validation + real i386 probe ELF)
+PASS: linked kernel is ELF64 x86-64; entry point verified with readelf
+PASS: refreshed prebuilt/nextos-x86_64.elf from the clean build
+
+Not verified in this pass:
+- Full ISO generation (xorriso is unavailable in this environment)
+- QEMU boot or physical RTL8168 operation
+- BAR2 availability and PHY/DMA/TX/RX behavior on the tester's exact NIC
+- DHCP retransmission, lease renewal, DNS, TCP, TLS or HTTP
+
+Filesystem layer verification (2026-12-26)
+=========================================
+PASS: clean make x86_64 (including partition.c and probe.c)
+PASS: make test-fs (MBR, GPT CRC, NTFS, FAT32, ext detection, bounds)
+PASS: make test-ext4-ro (-Werror compile)
+PASS: make test-users
+PASS: make test-compat32
+PASS: make test-net-stack
+
+Filesystem layer verification (2026-12-26)
+=========================================
+PASS: clean make x86_64 (including partition.c and probe.c)
+PASS: make test-fs (MBR, GPT CRC, NTFS, FAT32, ext detection, bounds)
+PASS: make test-ext4-ro (-Werror compile)
+PASS: make test-users
+PASS: make test-compat32
+PASS: make test-net-stack
+
+Not verified:
+- No physical SATA/AHCI, NVMe, USB mass-storage or virtio-blk backend.
+- No automatic physical-disk discovery or mounting.
+- NTFS/FAT/exFAT/Btrfs/XFS/ISO9660 are identified only, not mounted.
+- No ext4 journal replay; use a cleanly unmounted filesystem.

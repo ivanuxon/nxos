@@ -12,8 +12,17 @@
 #include "sys_provider.h"
 #include "klib.h"
 #include "pci.h"
+#include "dma.h"
+#include "driver.h"
+#include "hwdb.h"
+#include "interrupts.h"
+#include "fault.h"
 #include "../drivers/rtl8168.h"
+#include "../net/dhcp.h"
 #include "../compat/elf32.h"
+#include "../fs/blockdev.h"
+#include "../fs/partition.h"
+#include "../fs/probe.h"
 
 #define TERM_BG 0x000D1117
 
@@ -119,6 +128,96 @@ static void term_put_u64(uint64_t val) {
     }
     while (i > 0) {
         term_putc(buf[--i]);
+    }
+}
+
+
+static const char *pci_class_name(uint8_t class_code, uint8_t subclass) {
+    switch (class_code) {
+        case 0x00: return "Unclassified";
+        case 0x01:
+            switch (subclass) {
+                case 0x00: return "SCSI storage";
+                case 0x01: return "IDE controller";
+                case 0x06: return "SATA controller";
+                case 0x08: return "Non-Volatile Memory";
+                default: return "Mass storage";
+            }
+        case 0x02: return "Network controller";
+        case 0x03: return "Display controller";
+        case 0x04: return "Multimedia controller";
+        case 0x05: return "Memory controller";
+        case 0x06:
+            switch (subclass) {
+                case 0x00: return "Host bridge";
+                case 0x01: return "ISA bridge";
+                case 0x04: return "PCI-to-PCI bridge";
+                case 0x05: return "PCMCIA bridge";
+                case 0x06: return "NuBus bridge";
+                case 0x07: return "CardBus bridge";
+                case 0x08: return "RACEway bridge";
+                case 0x09: return "Semi-transparent bridge";
+                case 0x0A: return "InfiniBand-to-PCI host";
+                default: return "Bridge device";
+            }
+        case 0x07: return "Communication controller";
+        case 0x08: return "System peripheral";
+        case 0x09: return "Input controller";
+        case 0x0A: return "Docking station";
+        case 0x0B: return "Processor";
+        case 0x0C:
+            switch (subclass) {
+                case 0x03: return "USB controller";
+                case 0x05: return "SMBus controller";
+                case 0x06: return "InfiniBand controller";
+                default: return "Serial bus controller";
+            }
+        case 0x0D: return "Wireless controller";
+        case 0x0E: return "Intelligent controller";
+        case 0x0F: return "Satellite controller";
+        case 0x10: return "Encryption controller";
+        case 0x11: return "Signal processing controller";
+        case 0x12: return "Processing accelerator";
+        case 0x13: return "Non-essential instrumentation";
+        default: return "Unknown class";
+    }
+}
+
+static void pci_print_device_info(const pci_device_t *dev, size_t index) {
+    if (!dev) return;
+    term_puts("PCI device #"); term_put_u64(index); term_putc('\n');
+    term_puts("  BDF: "); term_put_u64(dev->bus); term_putc(':');
+    term_put_u64(dev->slot); term_putc(':'); term_put_u64(dev->function); term_putc('\n');
+    term_puts("  Vendor:Device: "); term_put_hex16(dev->vendor_id);
+    term_putc(':'); term_put_hex16(dev->device_id); term_putc('\n');
+    term_puts("  Class: "); term_put_hex8(dev->class_code); term_putc('/');
+    term_put_hex8(dev->subclass); term_puts(" ( ");
+    term_puts(pci_class_name(dev->class_code, dev->subclass)); term_puts(" )\n");
+    term_puts("  Prog IF: "); term_put_hex8(dev->prog_if);
+    term_puts("  Revision: "); term_put_hex8(dev->revision); term_putc('\n');
+    term_puts("  Header type: "); term_put_hex8(dev->header_type); term_putc('\n');
+    term_puts("  Command: "); term_put_hex16(dev->command); term_putc('\n');
+    term_puts("  Interrupt: line=");
+    if (dev->interrupt_line == 0xFFu) term_puts("unused");
+    else term_put_u64(dev->interrupt_line);
+    term_puts(" pin=");
+    if (dev->interrupt_pin == 0) term_puts("none");
+    else term_put_u64(dev->interrupt_pin);
+    term_putc('\n');
+    term_puts("  BARs:\n");
+    for (uint8_t bar = 0; bar < 6; ++bar) {
+        uint32_t raw = dev->bar[bar];
+        if (raw == 0 || raw == 0xFFFFFFFFu) continue;
+        int is_io = 0;
+        uint64_t address = pci_bar_address(dev, bar, &is_io);
+        term_puts("    BAR"); term_put_u64(bar); term_puts(": raw=");
+        term_put_hex32(raw); term_puts(" ");
+        term_puts(is_io ? "I/O " : "MMIO ");
+        term_puts("addr=");
+        term_put_hex32((uint32_t)(address >> 32));
+        term_put_hex32((uint32_t)address);
+        term_putc('\n');
+        if (!is_io && ((raw >> 1) & 3u) == 2u && bar < 5) bar++;
     }
 }
 
@@ -259,8 +358,8 @@ static void exec_cmd(char *cmd) {
     if (str_eq(cmd, "compat32")) {
         if (!require_cap(USER_CAP_SYSTEM_INFO, "compat32")) return;
         compat32_report();
-    } else if (str_eq(cmd, "help")) {
-        term_puts("Commands: help, compat32, whoami, su, sudo, exit, usrmng, fetch, napi, pcilist, netinfo, fbinfo, ls, cd, mkdir, touch, cat, write, rm, echo, clear, reboot\n");
+    } else if (str_eq(cmd, "help") || str_eq(cmd, "?")) {
+        term_puts("Commands: help, compat32, whoami, su, sudo, exit, usrmng, fetch, napi, disks, partitions, pcilist, pciinfo [index], netinfo, fbinfo, ls [-la] [path], pwd, cd, mkdir, touch, cat, write, rm [-r] [-f] <path>, rmdir, echo, clear, reboot\nNXFS paths: /Core /System /Hardware /Users /Programs /Libraries /Devices /Runtime /Storage /Logs /Temporary /Boot\n");
     } else if (str_eq(cmd, "fetch")) {
         nap_fetch_print();
     } else if (str_eq(cmd, "clear")) {
@@ -286,11 +385,13 @@ static void exec_cmd(char *cmd) {
         }
     } else if (str_eq(cmd, "exit")) {
         if (user_exit() == 0) {
-            term_puts("exited to uid ");
-            term_put_u64(user_current_uid());
-            term_putc('\n');
+            g_cwd = 0;
+            g_line_len = 0;
+            term_clear(TERM_BG);
+            term_puts("[GarmonyKernel] SESSION TERMINATED\n");
+            term_puts("Active account logged out.\n");
         } else {
-            term_puts("exit: already at root\n");
+            term_puts("exit: no active session\n");
         }
     } else if (str_eq(cmd, "su") || str_starts_with(cmd, "su ")) {
         const char *arg = (cmd[2] == ' ') ? (cmd + 3) : "";
@@ -303,8 +404,16 @@ static void exec_cmd(char *cmd) {
             else {
                 char pass[96] = {0};
                 read_secret("Password: ", pass, sizeof(pass));
-                if (user_switch_authenticated(target->uid, pass) == 0) term_puts("user switched\n");
-                else term_puts("su: authentication failed\n");
+                if (user_switch_authenticated(target->uid, pass) == 0) {
+                    g_cwd = vfs_resolve_path(0, target->home);
+                    if (g_cwd < 0) g_cwd = 0;
+                    g_line_len = 0;
+                    term_clear(TERM_BG);
+                    term_puts("[GarmonyKernel] SESSION REPLACEMENT\n");
+                    term_puts("Previous session: TERMINATED\nNew account: ");
+                    term_puts(target->name);
+                    term_puts("\n\n");
+                } else term_puts("su: authentication failed\n");
                 memset(pass, 0, sizeof(pass));
             }
         }
@@ -356,7 +465,7 @@ static void exec_cmd(char *cmd) {
             char *p=arg+4; char *name=p; while(*p && *p!=' ')p++;
             if(!*p) term_puts("usage: usrmng add <name> <uid>\n");
             else { *p++='\0'; while(*p==' ')p++; uint32_t uid=parse_u32(p);
-                if(user_add(name,uid,uid,"/home/user")==0) term_puts("usrmng: user created\n");
+                if(user_add(name,uid,uid,"/Users/user")==0) term_puts("usrmng: user created\n");
                 else term_puts("usrmng: cannot create user (duplicate or full)\n");
             }
         } else if (str_starts_with(arg, "grant ") || str_starts_with(arg, "revoke ")) {
@@ -386,7 +495,7 @@ static void exec_cmd(char *cmd) {
             uint32_t uid = parse_u32(p);
             if (!user_has_cap(user_current_uid(), USER_CAP_USER_ADMIN)) {
                 term_puts("useradd: permission denied\n");
-            } else if (user_add(name, uid, uid, "/home/user") == 0) {
+            } else if (user_add(name, uid, uid, "/Users/user") == 0) {
                 term_puts("user added: ");
                 term_puts(name);
                 term_puts("\n");
@@ -394,38 +503,86 @@ static void exec_cmd(char *cmd) {
                 term_puts("useradd: failed\n");
             }
         }
+    } else if (str_eq(cmd, "disks")) {
+        if (!require_cap(USER_CAP_SYSTEM_INFO, "disks")) return;
+        size_t n = blockdev_count();
+        term_puts("Block devices: "); term_put_u64(n); term_putc('\n');
+        if (!n) term_puts("No block-device backend has registered a disk. AHCI/NVMe/USB storage is not available yet.\n");
+        for (size_t i = 0; i < n; ++i) {
+            const blockdev_entry_t *e = blockdev_get(i);
+            if (!e) continue;
+            term_puts("  "); term_puts(e->name); term_puts(": ");
+            term_put_u64(e->device.sector_count); term_puts(" sectors (");
+            term_put_u64(e->device.sector_count / 2048); term_puts(" MiB), sector-size=");
+            term_put_u64(e->device.sector_size); term_putc('\n');
+        }
+    } else if (str_eq(cmd, "partitions")) {
+        if (!require_cap(USER_CAP_SYSTEM_INFO, "partitions")) return;
+        size_t n = blockdev_count();
+        if (!n) { term_puts("partitions: no block devices; storage backend unavailable\n"); }
+        for (size_t i = 0; i < n; ++i) {
+            const blockdev_entry_t *e = blockdev_get(i);
+            partition_table_t table;
+            if (!e) continue;
+            term_puts(e->name); term_puts(": ");
+            int rc = partition_scan(&e->device, &table);
+            if (rc == -2) { term_puts("no MBR/GPT partition table\n"); continue; }
+            if (rc < 0) { term_puts("partition table read/validation failed\n"); continue; }
+            term_puts(table.scheme == PART_SCHEME_GPT ? "GPT" : "MBR");
+            term_puts(", partitions="); term_put_u64(table.count); term_putc('\n');
+            for (uint32_t j = 0; j < table.count; ++j) {
+                const partition_t *p = &table.entries[j];
+                term_puts("  #"); term_put_u64(j);
+                term_puts(" start="); term_put_u64(p->first_lba);
+                term_puts(" sectors="); term_put_u64(p->sector_count);
+                term_puts(" fs="); term_puts(fs_type_name(fs_probe(&e->device, p->first_lba, p->sector_count)));
+                if (p->name[0]) { term_puts(" name="); term_puts(p->name); }
+                term_putc('\n');
+            }
+        }
     } else if (str_eq(cmd, "pcilist")) {
         if (!require_cap(USER_CAP_SYSTEM_INFO, "pcilist")) return;
-        size_t count = pci_network_device_count();
-        if (count == 0) {
-            term_puts("PCI: no network-class devices found\n");
-        }
-        for (size_t i = 0; i < count; i++) {
-            const pci_device_t *dev = pci_network_device_get(i);
-            if (!dev) continue;
-            term_puts("PCI ");
-            term_put_u64(dev->bus);
-            term_putc(':');
-            term_put_u64(dev->slot);
-            term_putc('.');
-            term_put_u64(dev->function);
-            term_puts(" vendor=");
-            term_put_hex16(dev->vendor_id);
-            term_puts(" device=");
-            term_put_hex16(dev->device_id);
-            term_puts(" rev=");
-            term_put_hex8(dev->revision);
-            if (dev->vendor_id == 0x10EC && dev->device_id == 0x8168) {
-                term_puts(rtl8168_present() ? " [Realtek RTL8168: initialized; data path pending]" : " [Realtek RTL8168: probe pending/failed]");
-                term_puts(" BAR0=");
-                term_put_hex32(dev->bar[0]);
-                term_puts(" BAR2=");
-                term_put_hex32(dev->bar[2]);
-            }
+        size_t count = pci_device_count();
+        term_puts("PCI devices: "); term_put_u64(count); term_putc('\n');
+        for (size_t i=0; i<count; ++i) {
+            const pci_device_t *dev=pci_device_get(i); if (!dev) continue;
+            term_puts("  "); term_put_hex16(dev->vendor_id); term_putc(':');
+            term_put_hex16(dev->device_id); term_puts(" class="); term_put_hex8(dev->class_code);
+            term_putc('/'); term_put_hex8(dev->subclass); term_puts(" rev="); term_put_hex8(dev->revision);
+            const char *hwname = hwdb_device_name(dev->vendor_id, dev->device_id);
+            const char *hwstatus = hwdb_device_status(dev->vendor_id, dev->device_id);
+            if (hwname) { term_puts("  "); term_puts(hwname); }
+            if (hwstatus) { term_puts(" | "); term_puts(hwstatus); }
+            if (dev->vendor_id==0x10EC && dev->device_id==0x8168)
+                term_puts(rtl8168_present()?" [RTL8168 detected, inactive]":" [RTL8168 not initialized]");
             term_putc('\n');
+        }
+    } else if (str_eq(cmd, "pciinfo") || str_starts_with(cmd, "pciinfo ")) {
+        if (!require_cap(USER_CAP_SYSTEM_INFO, "pciinfo")) return;
+        size_t count = pci_device_count();
+        if (str_eq(cmd, "pciinfo")) {
+            term_puts("PCI detailed inventory: "); term_put_u64(count); term_puts(" device(s)\n");
+            for (size_t i = 0; i < count; ++i) {
+                pci_print_device_info(pci_device_get(i), i);
+            }
+        } else {
+            char *arg = cmd + 7;
+            while (*arg == ' ') arg++;
+            if (*arg == '\0') {
+                term_puts("usage: pciinfo [index]\n");
+            } else {
+                uint32_t index = parse_u32(arg);
+                if (index >= count || (*arg < '0' || *arg > '9')) {
+                    fault_report(FAULT_USER, FAULT_WARNING, "pciinfo",
+                                 "invalid device index; use pcilist", (int64_t)index);
+                } else {
+                    pci_print_device_info(pci_device_get(index), index);
+                }
+            }
         }
     } else if (str_eq(cmd, "netinfo")) {
         if (!require_cap(USER_CAP_NETWORK, "netinfo")) return;
+        rtl8168_poll();
         net_dev_t *dev = net_drv_get("eth0");
         if (!dev) {
             term_puts("netinfo: no interface\n");
@@ -445,7 +602,17 @@ static void exec_cmd(char *cmd) {
                 term_putc(hex[dev->mac[i] & 0xF]);
                 if (i != 5) term_putc(':');
             }
-            term_puts("\nTX/RX: not implemented yet (no internet)\n");
+            term_puts(" | driver=Realtek RTL8168\n");
+            term_puts("RX: polled into Ethernet/ARP/IPv4/ICMP/UDP stack\n");
+            term_puts("DHCP state: ");
+            switch (dhcp_state()) {
+                case DHCP_SELECTING: term_puts("discovering"); break;
+                case DHCP_REQUESTING: term_puts("requesting"); break;
+                case DHCP_BOUND: term_puts("bound"); break;
+                case DHCP_FAILED: term_puts("failed"); break;
+                default: term_puts("off"); break;
+            }
+            term_putc('\n');
         }
     } else if (str_starts_with(cmd, "napi ")) {
         if (!require_cap(USER_CAP_PACKAGE_INSTALL, "napi")) return;
@@ -481,28 +648,31 @@ static void exec_cmd(char *cmd) {
         } else {
             term_puts("fbinfo: kna (kernel_not_allow)\n");
         }
-    } else if (str_eq(cmd, "ls")) {
-        vfs_print_dir(g_cwd, term_puts);
+    } else if (str_eq(cmd, "pwd")) {
+        char path[256]; if (vfs_get_path(g_cwd, path, sizeof(path)) >= 0) { term_puts(path); term_putc('\n'); } else term_puts("pwd: path unavailable\n");
+    } else if (str_eq(cmd, "ls") || str_starts_with(cmd, "ls ")) {
+        const char *arg = cmd + 2; while (*arg == ' ') arg++;
+        int detailed = 0;
+        if (str_eq(arg, "-la") || str_eq(arg, "-l") || str_eq(arg, "-a")) { detailed = 1; arg += 3; while (*arg == ' ') arg++; }
+        int target = *arg ? vfs_resolve_path(g_cwd, arg) : g_cwd;
+        if (target < 0) term_puts("ls: path not found\n");
+        else if (detailed) vfs_print_dir_long(target, term_puts);
+        else vfs_print_dir(target, term_puts);
     } else if (str_starts_with(cmd, "cd ")) {
-        const char *arg = cmd + 3;
-        while (*arg == ' ') arg++;
-        int target = vfs_find(g_cwd, arg);
-        if (target >= 0) {
-            g_cwd = target;
-        } else {
-            term_puts("cd: not found\n");
-        }
+        const char *arg = cmd + 3; while (*arg == ' ') arg++;
+        int target = vfs_resolve_path(g_cwd, arg);
+        if (target >= 0) g_cwd = target; else term_puts("cd: not found\n");
     } else if (str_starts_with(cmd, "mkdir ")) {
         if (!require_cap(USER_CAP_FILE_WRITE, "mkdir")) return;
         const char *arg = cmd + 6;
         while (*arg == ' ') arg++;
-        if (vfs_mkdir(g_cwd, arg) < 0) {
-            term_puts("mkdir: failed\n");
-        }
+        int parent = g_cwd; const char *name = arg;
+        for (const char *q = arg; *q; ++q) if (*q == '/') { char tmp[128]; size_t n=(size_t)(q-arg); if(n>=sizeof(tmp)) n=sizeof(tmp)-1; for(size_t j=0;j<n;j++)tmp[j]=arg[j]; tmp[n]=0; int pidx=vfs_resolve_path(g_cwd,tmp); if(pidx>=0) parent=pidx; name=q+1; }
+        if (vfs_mkdir(parent, name) < 0) term_puts("mkdir: failed\n");
     } else if (str_starts_with(cmd, "cat ")) {
         const char *arg = cmd + 4;
         while (*arg == ' ') arg++;
-        int idx = vfs_find(g_cwd, arg);
+        int idx = vfs_resolve_path(g_cwd, arg);
         if (idx < 0) {
             term_puts("cat: file not found\n");
         } else {
@@ -542,22 +712,38 @@ static void exec_cmd(char *cmd) {
         }
     } else if (str_starts_with(cmd, "rm ")) {
         if (!require_cap(USER_CAP_FILE_WRITE, "rm")) return;
-        const char *arg = cmd + 3;
-        while (*arg == ' ') arg++;
-        int idx = vfs_find(g_cwd, arg);
-        int r = vfs_remove(idx);
-        if (r == -2) {
-            term_puts("rm: directory not empty\n");
-        } else if (r < 0) {
-            term_puts("rm: failed\n");
+        char *arg = cmd + 3; while (*arg == ' ') arg++;
+        int recursive = 0, force = 0;
+        while (*arg == '-') { if (str_starts_with(arg,"-r") || str_starts_with(arg,"-rf") || str_starts_with(arg,"-fr")) recursive=1; if (str_starts_with(arg,"-f") || str_starts_with(arg,"-rf") || str_starts_with(arg,"-fr")) force=1; while (*arg && *arg!=' ') arg++; while (*arg==' ') arg++; }
+        if (!*arg) { term_puts("usage: rm [-r] [-f] <path>\n"); }
+        else {
+            int idx = vfs_resolve_path(g_cwd, arg);
+            if (idx < 0) { if (!force) term_puts("rm: path not found\n"); }
+            else if (!user_is_root() && vfs_is_system_protected(idx)) {
+                fault_report(FAULT_USER, FAULT_WARNING, "rm", "refused: protected system path", idx);
+                term_puts("rm: operation denied: protected system path\n");
+            } else if (idx == g_cwd && !user_is_root()) term_puts("rm: refusing to remove current directory\n");
+            else {
+                int r = recursive ? vfs_remove_recursive(idx) : vfs_remove(idx);
+                if (r == -2) term_puts("rm: directory not empty (use -r)\n");
+                else if (r < 0 && !force) term_puts("rm: failed\n");
+            }
         }
+    } else if (str_starts_with(cmd, "rmdir ")) {
+        if (!require_cap(USER_CAP_FILE_WRITE, "rmdir")) return;
+        const char *arg=cmd+6; while(*arg==' ')arg++; int idx=vfs_resolve_path(g_cwd,arg);
+        if (idx<0) term_puts("rmdir: path not found\n");
+        else if (!user_is_root() && vfs_is_system_protected(idx)) term_puts("rmdir: protected system path\n");
+        else if (idx == g_cwd && !user_is_root()) term_puts("rmdir: refusing to remove current directory\n");
+        else if (vfs_remove(idx)<0) term_puts("rmdir: directory not empty or invalid\n");
     } else if (str_eq(cmd, "reboot")) {
         if (!require_cap(USER_CAP_POWER, "reboot")) return;
         term_puts("Rebooting...\n");
         __asm__ volatile("outb %0, %1" : : "a"((uint8_t)0xFE), "Nd"((uint16_t)0x64));
         hcf();
     } else {
-        term_puts("unknown command (type 'help')\n");
+        fault_report(FAULT_USER, FAULT_WARNING, "shell",
+                     "unknown command; type 'help'", 0);
     }
 }
 
@@ -574,34 +760,34 @@ void kmain(void) {
     ksys_init(memmap_request.response, fb);
     term_init(fb);
     vfs_init();
+    interrupts_init();
+    term_puts("CPU exception handlers: IDT vectors 0-31 installed\n");
 
     users_init();
     compat32_report();
 
     pci_scan();
-    if (hhdm_request.response && hhdm_request.response->offset) {
-        for (size_t i = 0; i < pci_network_device_count(); i++) {
-            const pci_device_t *dev = pci_network_device_get(i);
-            if (dev && dev->vendor_id == 0x10EC && dev->device_id == 0x8168) {
-                int rc = rtl8168_probe(dev, hhdm_request.response->offset);
-                term_puts("RTL8168 probe: ");
-                term_puts(rc == 0 ? "controller reset and MAC read OK\n" : "failed, code=");
-                if (rc != 0) { term_put_u64((uint64_t)(-rc)); term_putc('\n'); }
-                break;
-            }
-        }
-    } else {
-        term_puts("HHDM unavailable: RTL8168 MMIO probe skipped\n");
-    }
-    term_puts("PCI network devices detected: ");
-    term_put_u64(pci_network_device_count());
-    term_putc('\n');
+    term_puts("PCI devices detected: "); term_put_u64(pci_device_count()); term_putc('\n');
+    term_puts("PCI network controllers: "); term_put_u64(pci_network_device_count()); term_putc('\n');
+    uint64_t hhdm = hhdm_request.response ? hhdm_request.response->offset : 0;
+    if (dma_init(memmap_request.response, hhdm) == 0)
+        term_puts("DMA allocator: initialized (verified HHDM ranges only)\n");
+    else
+        term_puts("DMA allocator: unavailable; network hardware remains inactive\n");
+    driver_init(hhdm);
+    static const pci_driver_t rtl8168_driver = { "rtl8168", 0x10EC, 0x8168, rtl8168_probe };
+    driver_register_pci(&rtl8168_driver);
+    driver_probe_all();
+    term_puts("Drivers: bound="); term_put_u64(driver_bound_count());
+    term_puts(" detected/inactive="); term_put_u64(driver_detected_count());
+    term_puts(" failed="); term_put_u64(driver_failed_count()); term_putc('\n');
 
     nap_fetch_print();
     term_puts("\n");
     print_prompt();
 
     for (;;) {
+        rtl8168_poll();
         if (!user_is_logged_in()) { login_wait(); print_prompt(); }
         char c = kbd_getchar_poll();
         if (c == 0) {

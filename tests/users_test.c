@@ -35,6 +35,12 @@ int main(void) {
     if (!user_is_logged_in()) return 15;
     if (user_exit() != 0 || user_is_logged_in()) return 16;
     if (user_switch_authenticated(1000, "test-user-pass") != 0 || !user_is_logged_in()) return 17;
+    /* su replaces the old session; exit logs out instead of restoring it. */
+    if (user_switch_authenticated(0, "") != 0 || !user_is_root()) return 28;
+    if (user_exit() != 0 || user_is_logged_in()) return 29;
+    /* A fresh login starts a new session and can be terminated independently. */
+    if (user_switch_authenticated(1000, "test-user-pass") != 0 || !user_is_logged_in()) return 30;
+    if (user_exit() != 0 || user_is_logged_in()) return 31;
     puts("User Manager test: PASS");
     return 0;
 }

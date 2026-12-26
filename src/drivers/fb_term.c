@@ -116,22 +116,55 @@ static inline void put_pixel_raw(size_t x, size_t y, uint32_t color) {
     *((volatile uint32_t *)(row + x * 4)) = color;
 }
 
+static void draw_glyph(size_t col, size_t row, char c, uint32_t fg, uint32_t bg);
+
+static void fill_rect(size_t x, size_t y, size_t w, size_t h, uint32_t color) {
+    if (!g_fb) return;
+    for (size_t yy = y; yy < y + h && yy < g_fb->height; ++yy)
+        for (size_t xx = x; xx < x + w && xx < g_fb->width; ++xx)
+            put_pixel_raw(xx, yy, color);
+}
+
+static void draw_text_at(size_t col, size_t row, const char *text,
+                         uint32_t fg, uint32_t bg) {
+    if (!text) return;
+    while (*text && col < g_cols) {
+        draw_glyph(col++, row, *text++, fg, bg);
+    }
+}
+
+static void draw_chrome(void) {
+    if (!g_fb || g_cols == 0 || g_rows < 4) return;
+
+    const uint32_t header = 0x00161B22;
+    const uint32_t accent = 0x0058A6FF;
+    const uint32_t muted = 0x008B949E;
+    const uint32_t footer = 0x00161B22;
+    fill_rect(0, 0, g_fb->width, FONT_H * 2, header);
+    fill_rect(0, FONT_H * 2 - 2, g_fb->width, 2, accent);
+    draw_text_at(2, 0, "NEXTOS", 0x00E6EDF3, header);
+    draw_text_at(9, 0, "HORIZON  /  GARMONYKERNEL", 0x0058A6FF, header);
+    draw_text_at(2, 1, "HEADLESS SYSTEM  |  TERMINAL SESSION", muted, header);
+
+    fill_rect(0, (g_rows - 1) * FONT_H, g_fb->width, FONT_H, footer);
+    fill_rect(0, (g_rows - 1) * FONT_H, g_fb->width, 1, 0x00303B49);
+    draw_text_at(2, g_rows - 1, "TTY 0", 0x003FB950, footer);
+    if (g_cols > 12)
+        draw_text_at(10, g_rows - 1, "|  x86_64  |  CLI MODE", muted, footer);
+    if (g_cols > 48)
+        draw_text_at(g_cols - 22, g_rows - 1, "GARMONYKERNEL", 0x0058A6FF, footer);
+}
+
 static void scroll_up_one_row(void) {
-    if (!g_fb || g_rows == 0) return;
-    size_t row_bytes = (size_t)g_fb->pitch * FONT_H;
-    size_t total_text_bytes = row_bytes * (g_rows - 1);
+    if (!g_fb || g_rows < 4) return;
+    const size_t top = 2 * FONT_H;
+    const size_t body_rows = g_rows - 3;
+    const size_t copy_bytes = (body_rows - 1) * FONT_H * (size_t)g_fb->pitch;
     volatile uint8_t *base = (volatile uint8_t *)g_fb->address;
-
-    for (size_t i = 0; i < total_text_bytes; i++) {
-        base[i] = base[i + row_bytes];
-    }
-
-    size_t last_y_start = (g_rows - 1) * FONT_H;
-    for (size_t y = last_y_start; y < last_y_start + FONT_H && y < g_fb->height; y++) {
-        for (size_t x = 0; x < g_fb->width; x++) {
-            put_pixel_raw(x, y, g_bg);
-        }
-    }
+    for (size_t i = 0; i < copy_bytes; ++i)
+        base[top * (size_t)g_fb->pitch + i] =
+            base[(top + FONT_H) * (size_t)g_fb->pitch + i];
+    fill_rect(0, (g_rows - 2) * FONT_H, g_fb->width, FONT_H, g_bg);
 }
 
 static void draw_glyph(size_t col, size_t row, char c, uint32_t fg, uint32_t bg) {
@@ -150,24 +183,22 @@ static void draw_glyph(size_t col, size_t row, char c, uint32_t fg, uint32_t bg)
 }
 
 static void newline(void) {
-    g_cx = 0;
+    g_cx = 2;
     g_cy++;
-    if (g_cy >= g_rows) {
+    size_t body_end = (g_rows >= 4) ? g_rows - 1 : g_rows;
+    if (g_cy >= body_end) {
         scroll_up_one_row();
-        g_cy = g_rows - 1;
+        g_cy = body_end - 1;
     }
 }
 
 void term_clear(uint32_t bg_color) {
     g_bg = bg_color;
-    g_cx = 0;
-    g_cy = 0;
+    g_cx = 2;
+    g_cy = (g_rows >= 4) ? 2 : 0;
     if (!g_fb) return;
-    for (size_t y = 0; y < g_fb->height; y++) {
-        for (size_t x = 0; x < g_fb->width; x++) {
-            put_pixel_raw(x, y, g_bg);
-        }
-    }
+    fill_rect(0, 0, g_fb->width, g_fb->height, g_bg);
+    draw_chrome();
 }
 
 void term_set_colors(uint32_t fg, uint32_t bg) {

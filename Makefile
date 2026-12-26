@@ -17,7 +17,7 @@ CFLAGS := -m64 -march=x86-64 -mcmodel=kernel -mabi=sysv \
 
 LDFLAGS := -T linker.ld -m elf_x86_64 -nostdlib -static
 C_SRCS := $(shell find src -name '*.c')
-C_OBJS := $(patsubst src/%.c, build/x86_64/%.o, $(C_SRCS))
+C_OBJS := $(patsubst src/%.c, build/x86_64/%.o, $(C_SRCS)) build/x86_64/kernel/isr_stubs.o
 
 I386_CFLAGS := -m32 -march=i386 -std=gnu11 -O2 -Wall -Wextra \
                -ffreestanding -fno-pie -fno-pic -fno-stack-protector \
@@ -26,7 +26,7 @@ I386_OBJS := build/i386/boot.o build/i386/kernel.o build/i386/terminal.o \
              build/i386/users.o build/i386/klib.o
 
 .PHONY: all iso bios-iso uefi-tree limine-check run run-uefi clean \
-        x86_64 i386 all-arch i386-iso iso-i386 all-iso run-i386 test-users test-compat32 test-efi-image compat32-fixture
+        x86_64 i386 all-arch i386-iso iso-i386 all-iso run-i386 test-users test-compat32 test-efi-image test-net-stack test-fs compat32-fixture
 
 # Keep the familiar default: make creates the x86_64 hybrid BIOS+UEFI ISO.
 all: iso
@@ -40,6 +40,10 @@ bios-iso: $(TARGET_BIOS_ISO)
 build/x86_64/%.o: src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+build/x86_64/kernel/isr_stubs.o: src/kernel/isr_stubs.S
+	@mkdir -p $(dir $@)
+	$(CC) -m64 -c $< -o $@
 
 $(TARGET_ELF): $(C_OBJS) linker.ld
 	@mkdir -p $(dir $@)
@@ -171,3 +175,20 @@ test-compat32: $(TARGET_COMPAT32_FIXTURE)
 
 test-efi-image: $(TARGET_EFI_IMAGE)
 	python3 tests/verify_efi_image.py $(TARGET_EFI_IMAGE) $(TARGET_ELF) $(TARGET_COMPAT32_FIXTURE)
+
+# Host-side tests for the hardware-independent network protocol layer.
+test-net-stack:
+	@mkdir -p build/tests
+	$(CC) -O2 -Wall -Wextra -Isrc/net tests/net_stack_test.c src/net/net_stack.c -o build/tests/net_stack_test
+	./build/tests/net_stack_test
+
+# Compile the freestanding read-only ext4 implementation independently.
+test-ext4-ro:
+	@mkdir -p build/tests
+	$(CC) -O2 -Wall -Wextra -Werror -std=gnu11 -Isrc/fs -c src/fs/ext4_ro.c -o build/tests/ext4_ro.o
+
+# Host-side tests for partition parsing and read-only filesystem identification.
+test-fs: 
+	@mkdir -p build/tests
+	$(CC) -O2 -Wall -Wextra -Werror -std=gnu11 -Isrc/fs tests/fs/fs_test.c src/fs/partition.c src/fs/probe.c -o build/tests/fs_test
+	./build/tests/fs_test

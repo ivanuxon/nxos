@@ -5,6 +5,8 @@
 
 static user_t user_table[MAX_USERS];
 static uint32_t current_uid;
+static uint32_t uid_stack[8];
+static unsigned uid_stack_depth;
 static uint32_t salt_counter;
 
 static void secure_zero(void *ptr, size_t n) {
@@ -166,10 +168,10 @@ static int constant_equal(const uint8_t *a,const uint8_t *b,size_t n) {
 
 void users_init(void) {
     memset(user_table,0,sizeof(user_table));
-    current_uid=0; salt_counter=0;
-    user_add("root",0,0,"/root");
+    current_uid=0; uid_stack_depth=0; salt_counter=0;
+    user_add("root",0,0,"/Users/root");
     user_table[0].capabilities=USER_CAP_ALL;
-    user_add("user",1000,1000,"/home/user");
+    user_add("user",1000,1000,"/Users/user");
     /* Start in an unprivileged shell; root access requires password-authenticated sudo/su. */
     current_uid=1000;
 }
@@ -230,12 +232,20 @@ int user_switch(uint32_t uid) {
     current_uid=uid;return 0;
 }
 int user_switch_authenticated(uint32_t uid,const char *password) {
-    if(user_authenticate(uid,password)!=0)return -1;
-    current_uid=uid;return 0;
+    if (!user_get_by_uid(uid)) return -1;
+    if (user_authenticate(uid,password)!=0) return -1;
+    /* Account switching is a login-session replacement, never a nested shell. */
+    secure_zero(uid_stack, sizeof(uid_stack));
+    uid_stack_depth = 0;
+    current_uid = uid;
+    return 0;
 }
 int user_exit(void){
-    if(current_uid==0xFFFFFFFFu)return -1;
-    current_uid=0xFFFFFFFFu;
+    if (!user_is_logged_in()) return -1;
+    /* The active session is destroyed. There is no implicit return account. */
+    secure_zero(uid_stack, sizeof(uid_stack));
+    uid_stack_depth = 0;
+    current_uid = 0xFFFFFFFFu;
     return 0;
 }
 int user_is_logged_in(void){return current_uid!=0xFFFFFFFFu && user_get_by_uid(current_uid)!=NULL;}
@@ -249,4 +259,4 @@ int user_has_cap(uint32_t uid,uint32_t cap){
 int user_set_capabilities(uint32_t uid,uint32_t caps){user_t*u=user_get_by_uid(uid);if(!u||uid==0)return -1;u->capabilities=caps;return 0;}
 uint32_t user_get_capabilities(uint32_t uid){user_t*u=user_get_by_uid(uid);return u?u->capabilities:0;}
 uint32_t user_sudo_enter(const char *password){uint32_t old=current_uid;if(current_uid==0)return 0;if(user_authenticate(current_uid,password)!=0)return 0xFFFFFFFFu;current_uid=0;return old;}
-void user_restore_uid(uint32_t uid){if (uid == 0xFFFFFFFFu || user_get_by_uid(uid)) current_uid=uid;}
+void user_restore_uid(uint32_t uid){if (uid != 0xFFFFFFFFu && user_get_by_uid(uid)) current_uid=uid;}

@@ -136,7 +136,7 @@ sudo usrmng revoke tester files
 - KDF — временная freestanding-реализация для bring-up, не сертифицированное хранилище паролей. RDRAND используется только при наличии поддержки CPU; fallback не является криптографически стойким источником энтропии. Нет политики блокировки после неудачных попыток и персистентной базы.
 - Не использовать текущую реализацию для защиты реальных данных.
 
-Следующие обязательные этапы для настоящей безопасности: постоянное хранилище `/etc/passwd`-подобной базы, аппаратный источник энтропии, PBKDF2/Argon2id, ring 3, syscall ABI, отдельные address spaces, ACL для VFS и аудит привилегированных действий.
+Следующие обязательные этапы для настоящей безопасности: постоянное хранилище NXFS-учётных записей в `/System/Config`, аппаратный источник энтропии, PBKDF2/Argon2id, ring 3, syscall ABI, отдельные address spaces, ACL для VFS и аудит привилегированных действий.
 
 ## Сетевой статус
 
@@ -156,3 +156,13 @@ ARP, IPv4, DHCP, DNS, TCP/UDP и HTTP ещё не реализованы. Нал
 
 ISO и реальная загрузка на железе в этой среде не проверялись: здесь нет `xorriso`,
 `grub-mkrescue` и QEMU. Не считать эту ревизию подтверждённой загрузкой на ПК.
+
+## GarmonyKernel Fault Classification
+
+The kernel classifies reported failures into three categories:
+
+- `HARDWARE FAULT`: a device or hardware-facing driver operation failed. The affected device should be left unbound or disabled when safe; unrelated subsystems may continue.
+- `SYSTEM FAULT`: an internal kernel or subsystem invariant failed. Recoverable cases may be logged; unrecoverable CPU exceptions enter `GARMONYKERNEL PANIC` and halt.
+- `USER FAULT`: invalid shell input or a rejected user operation. The shell reports the issue and continues.
+
+The initial implementation is a reporting and policy foundation, not full fault containment. Drivers still execute in kernel space, and a faulty driver can still corrupt kernel memory or trigger a system panic.

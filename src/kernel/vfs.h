@@ -27,9 +27,14 @@ void vfs_init(void);
 int vfs_mkdir(int parent, const char *name);
 int vfs_create_file(int parent, const char *name);
 int vfs_find(int parent, const char *name);
+int vfs_resolve_path(int cwd, const char *path);
+int vfs_get_path(int node_idx, char *out, size_t out_cap);
+int vfs_is_system_protected(int node_idx);
+int vfs_remove_recursive(int node_idx);
 int vfs_write(int node_idx, size_t offset, const void *buf, size_t len, int truncate);
 int vfs_read(int node_idx, size_t offset, void *buf, size_t len);
 int vfs_remove(int node_idx);
 void vfs_print_dir(int dir_idx, void (*out_puts)(const char *));
+void vfs_print_dir_long(int dir_idx, void (*out_puts)(const char *));
 
 #endif

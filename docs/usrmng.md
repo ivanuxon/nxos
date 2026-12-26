@@ -47,3 +47,23 @@ not a production password KDF. RDRAND is used for salts when the CPU supports
 it; the fallback based on timer/counter state is not cryptographically strong.
 There is no lockout policy after repeated failed logins. Configure passwords
 only for testing; do not reuse important passwords.
+
+## Session replacement and root authority
+
+`su <account>` performs a full account-session replacement. After successful
+authentication, the previous account is not kept on a return stack. The shell
+changes its working directory to the target account's home directory and
+clears the terminal. `exit` terminates the current login session and returns
+to the login prompt; it does not restore the previous account.
+
+`sudo <command>` remains a one-command privilege elevation: it authenticates
+the current account, executes the command as UID 0, and restores the caller's
+UID when the command returns. It does not create an interactive root session.
+
+UID 0 bypasses NXFS protected-path checks for `rm` and `rmdir`, including
+recursive deletion. Non-root accounts remain blocked. The VFS namespace root
+node itself is structurally non-removable; this is a VFS invariant, not a
+root privilege policy. The current kernel has no general process manager, so
+session replacement currently resets account identity, shell state and
+working directory; it cannot yet kill independently scheduled user processes
+or revoke process-owned handles that do not exist in this implementation.
